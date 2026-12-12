@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var ErrMemoryConflict = errors.New("memory changed; reload before updating")
+
 // ErrMemoryNotFound is returned when a memory entry is not found
 type ErrMemoryNotFound struct {
 	ID string
@@ -26,6 +28,7 @@ type Memory struct {
 	teamID    string // populated when scope == ScopeTeam
 	createdAt time.Time
 	updatedAt time.Time
+	version   string // opaque repository revision, never serialized
 }
 
 // NewMemory creates a new Memory entry with the given fields.
@@ -56,6 +59,9 @@ func NewMemoryWithTags(id, title, content string, scope ResourceScope, ownerID, 
 	}
 	return m
 }
+
+func (m *Memory) Version() string           { return m.version }
+func (m *Memory) SetVersion(version string) { m.version = version }
 
 // ID returns the memory entry ID (UUID)
 func (m *Memory) ID() string {

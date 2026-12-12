@@ -3448,6 +3448,9 @@
           },
           "404": {
             "description": "Memory entry not found"
+          },
+          "409": {
+            "description": "Memory changed during update. Reload before retrying."
           }
         }
       },

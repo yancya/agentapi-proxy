@@ -150,7 +150,7 @@ func (r *S3MemoryRepository) Create(ctx context.Context, memory *entities.Memory
 		return fmt.Errorf("failed to marshal memory: %w", err)
 	}
 
-	_, err = r.client.PutObject(ctx, &s3.PutObjectInput{
+	out, err := r.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(r.bucket),
 		Key:         aws.String(key),
 		Body:        bytes.NewReader(data),
@@ -160,6 +160,7 @@ func (r *S3MemoryRepository) Create(ctx context.Context, memory *entities.Memory
 	if err != nil {
 		return fmt.Errorf("failed to put memory object: %w", err)
 	}
+	memory.SetVersion(aws.ToString(out.ETag))
 
 	return nil
 }
@@ -223,7 +224,12 @@ func (r *S3MemoryRepository) getByKey(ctx context.Context, key string) (*entitie
 		return nil, fmt.Errorf("failed to read memory object body: %w", err)
 	}
 
-	return unmarshalMemoryJSON(data)
+	memory, err := unmarshalMemoryJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	memory.SetVersion(aws.ToString(out.ETag))
+	return memory, nil
 }
 
 // List retrieves memory entries matching the filter.
@@ -350,16 +356,16 @@ func (r *S3MemoryRepository) Update(ctx context.Context, memory *entities.Memory
 
 	key := r.objectKey(memory)
 
-	// Verify the entry exists
-	_, err := r.client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(r.bucket),
-		Key:    aws.String(key),
-	})
-	if err != nil {
+	// Never use a fresh HEAD revision to authorize a stale write.
+	if memory.Version() == "" {
+		_, err := r.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(r.bucket), Key: aws.String(key)})
 		if isS3NotFoundError(err) {
 			return entities.ErrMemoryNotFound{ID: memory.ID()}
 		}
-		return fmt.Errorf("failed to check memory existence for update: %w", err)
+		if err != nil {
+			return fmt.Errorf("failed to check memory existence for update: %w", err)
+		}
+		return entities.ErrMemoryConflict
 	}
 
 	data, err := marshalMemoryJSON(memory)
@@ -367,16 +373,25 @@ func (r *S3MemoryRepository) Update(ctx context.Context, memory *entities.Memory
 		return fmt.Errorf("failed to marshal memory: %w", err)
 	}
 
-	_, err = r.client.PutObject(ctx, &s3.PutObjectInput{
+	out, err := r.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(r.bucket),
 		Key:         aws.String(key),
+		IfMatch:     aws.String(memory.Version()),
 		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
 		Metadata:    buildS3Metadata(memory),
 	})
 	if err != nil {
+		var response interface{ HTTPStatusCode() int }
+		if errors.As(err, &response) && (response.HTTPStatusCode() == 409 || response.HTTPStatusCode() == 412) {
+			return entities.ErrMemoryConflict
+		}
+		if isS3NotFoundError(err) {
+			return entities.ErrMemoryNotFound{ID: memory.ID()}
+		}
 		return fmt.Errorf("failed to put memory object: %w", err)
 	}
+	memory.SetVersion(aws.ToString(out.ETag))
 
 	return nil
 }

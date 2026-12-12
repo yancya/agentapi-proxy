@@ -287,6 +287,9 @@ func (c *MemoryController) UpdateMemory(ctx echo.Context) error {
 	}
 
 	if err := c.repo.Update(ctx.Request().Context(), memory); err != nil {
+		if errors.Is(err, entities.ErrMemoryConflict) {
+			return echo.NewHTTPError(http.StatusConflict, entities.ErrMemoryConflict.Error())
+		}
 		var notFound entities.ErrMemoryNotFound
 		if errors.As(err, &notFound) {
 			return echo.NewHTTPError(http.StatusNotFound, "Memory entry not found")

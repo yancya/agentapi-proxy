@@ -26,7 +26,13 @@ import (
 // In-memory mock S3 client
 // ---------------------------------------------------------------------------
 
+type preconditionFailed struct{}
+
+func (preconditionFailed) Error() string       { return "precondition failed" }
+func (preconditionFailed) HTTPStatusCode() int { return 412 }
+
 type mockS3Object struct {
+	etag     string
 	body     []byte
 	metadata map[string]string
 }
@@ -53,9 +59,15 @@ func (m *mockS3Client) PutObject(_ context.Context, params *s3.PutObjectInput, _
 		meta[k] = v
 	}
 	m.mu.Lock()
-	m.objects[*params.Key] = &mockS3Object{body: body, metadata: meta}
-	m.mu.Unlock()
-	return &s3.PutObjectOutput{}, nil
+	defer m.mu.Unlock()
+	if match := params.IfMatch; match != nil {
+		if current := m.objects[*params.Key]; current == nil || current.etag != *match {
+			return nil, preconditionFailed{}
+		}
+	}
+	etag := fmt.Sprintf("%q", uuid.NewString())
+	m.objects[*params.Key] = &mockS3Object{etag: etag, body: body, metadata: meta}
+	return &s3.PutObjectOutput{ETag: &etag}, nil
 }
 
 func (m *mockS3Client) GetObject(_ context.Context, params *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
@@ -69,6 +81,7 @@ func (m *mockS3Client) GetObject(_ context.Context, params *s3.GetObjectInput, _
 		return nil, &types.NoSuchKey{}
 	}
 	return &s3.GetObjectOutput{
+		ETag: &obj.etag,
 		Body: io.NopCloser(bytes.NewReader(obj.body)),
 	}, nil
 }
@@ -411,4 +424,41 @@ func TestMarshalUnmarshalMemoryJSON(t *testing.T) {
 	assert.Equal(t, m.Title(), got.Title())
 	assert.Equal(t, m.TeamID(), got.TeamID())
 	assert.Equal(t, m.Tags(), got.Tags())
+}
+
+func TestS3MemoryRepository_Update_StaleRead(t *testing.T) {
+	repo, _ := newTestRepo(t)
+	ctx := context.Background()
+	m := newUserMemory("user1", "original", "content")
+	require.NoError(t, repo.Create(ctx, m))
+	first, err := repo.GetByID(ctx, m.ID())
+	require.NoError(t, err)
+	second, err := repo.GetByID(ctx, m.ID())
+	require.NoError(t, err)
+	first.SetTitle("new title")
+	require.NoError(t, repo.Update(ctx, first))
+	second.SetContent("stale write")
+	require.ErrorIs(t, repo.Update(ctx, second), entities.ErrMemoryConflict)
+	got, err := repo.GetByID(ctx, m.ID())
+	require.NoError(t, err)
+	assert.Equal(t, "new title", got.Title())
+	assert.Equal(t, "content", got.Content())
+}
+
+func TestS3MemoryRepository_Update_RequiresCurrentVersion(t *testing.T) {
+	repo, _ := newTestRepo(t)
+	ctx := context.Background()
+	m := newUserMemory("user1", "original", "content")
+	require.NoError(t, repo.Create(ctx, m))
+	unversioned := entities.NewMemory(m.ID(), "overwrite", "content", m.Scope(), m.OwnerID(), "")
+	require.ErrorIs(t, repo.Update(ctx, unversioned), entities.ErrMemoryConflict)
+
+	m.SetTitle("first")
+	require.NoError(t, repo.Update(ctx, m))
+	m.SetTitle("second")
+	require.NoError(t, repo.Update(ctx, m))
+	require.NoError(t, repo.Delete(ctx, m.ID()))
+	require.ErrorIs(t, repo.Update(ctx, m), entities.ErrMemoryConflict)
+	_, err := repo.GetByID(ctx, m.ID())
+	require.ErrorAs(t, err, &entities.ErrMemoryNotFound{})
 }

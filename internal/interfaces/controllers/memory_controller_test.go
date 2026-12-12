@@ -543,3 +543,21 @@ func TestDeleteMemory_NonOwnerForbidden(t *testing.T) {
 	err := controller.DeleteMemory(c)
 	assertHTTPError(t, err, http.StatusForbidden)
 }
+
+type conflictingMemoryRepository struct{ *mockMemoryRepository }
+
+func (conflictingMemoryRepository) Update(context.Context, *entities.Memory) error {
+	return entities.ErrMemoryConflict
+}
+
+func TestUpdateMemory_Conflict(t *testing.T) {
+	repo := conflictingMemoryRepository{newMockMemoryRepository()}
+	repo.entries["mem-1"] = makeUserMemory("mem-1", "title", "content", "user-1")
+	title := "updated"
+	c, _ := makeMemoryEchoContext(t, http.MethodPut, "/memories/mem-1",
+		UpdateMemoryRequest{Title: &title}, newTestAPIKeyUser("user-1"))
+	c.SetParamNames("memoryId")
+	c.SetParamValues("mem-1")
+	err := NewMemoryController(repo).UpdateMemory(c)
+	assertHTTPError(t, err, http.StatusConflict)
+}

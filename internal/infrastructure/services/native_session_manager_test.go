@@ -103,3 +103,10 @@ func TestNativeProvisionRequestPullLifecycle(t *testing.T) {
 		t.Fatalf("duplicate claim ok=%v err=%v", ok, err)
 	}
 }
+
+func TestNativeSessionManagerMissingSession(t *testing.T) {
+	manager := &NativeSessionManager{sessions: make(map[string]*NativeSession)}
+	if manager.GetSession("missing") != nil {
+		t.Fatal("expected a nil session interface for a missing ID")
+	}
+}
